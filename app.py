@@ -396,7 +396,7 @@ tab_chart, tab_days, tab_cost, tab_table = st.tabs(
         ["Daily gaps chart", "Day-by-day shifts", "Cost breakdown", "Short days table"]
     )
 
-    with tab_chart:
+with tab_chart:
         normal_df = df[~df["is_peak"]]
         peak_df = df[df["is_peak"]]
 
