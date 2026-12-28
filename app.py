@@ -8,23 +8,23 @@ import plotly.graph_objects as go
 import streamlit as st
 
 SA_PUBLIC_HOLIDAYS_2027: Set[dt.date] = {
-    dt.date(2027, 1, 1),   # New Year's Day
-    dt.date(2027, 3, 21),  # Human Rights Day
-    dt.date(2027, 3, 22),  # Public Holiday (Observed)
-    dt.date(2027, 3, 26),  # Good Friday
-    dt.date(2027, 3, 29),  # Family Day
-    dt.date(2027, 4, 27),  # Freedom Day
-    dt.date(2027, 5, 1),   # Workers' Day
-    dt.date(2027, 6, 16),  # Youth Day
-    dt.date(2027, 8, 9),   # National Women's Day
-    dt.date(2027, 9, 24),  # Heritage Day
-    dt.date(2027, 12, 16), # Day of Reconciliation
-    dt.date(2027, 12, 25), # Christmas Day
-    dt.date(2027, 12, 26), # Day of Goodwill
+    dt.date(2027, 1, 1),    # New Year's Day
+    dt.date(2027, 3, 21),   # Human Rights Day
+    dt.date(2027, 3, 22),   # Public Holiday (Observed)
+    dt.date(2027, 3, 26),   # Good Friday
+    dt.date(2027, 3, 29),   # Family Day
+    dt.date(2027, 4, 27),   # Freedom Day
+    dt.date(2027, 5, 1),    # Workers' Day
+    dt.date(2027, 6, 16),   # Youth Day
+    dt.date(2027, 8, 9),    # National Women's Day
+    dt.date(2027, 9, 24),   # Heritage Day
+    dt.date(2027, 12, 16),  # Day of Reconciliation
+    dt.date(2027, 12, 25),  # Christmas Day
+    dt.date(2027, 12, 26),  # Day of Goodwill
 }
 
 SHIFT_HOURS = 9.0
-BASELINE_STAFF = 14        # 10 attendants + 4 drivers
+BASELINE_STAFF = 14         # 10 attendants + 4 drivers
 BASELINE_OT_FORTNIGHT = 600.0
 BASELINE_OT_SHIFTS = 145
 HOURS_PER_MONTH_REF = 45.0 * 52.0 / 12.0  # 195.0
@@ -115,8 +115,10 @@ def build_month(
     peak_flags = np.array([is_peak(d) for d in dates], dtype=bool)
     sun_or_ph = np.array([(d.weekday() == 6) or (d in SA_PUBLIC_HOLIDAYS_2027) for d in dates], dtype=bool)
 
-    needed_att = np.where(peak_flags, 2 * peak_p + normal_n, 3 * normal_n).astype(float)
-    needed_drv = np.full(days_in_month, 3.0, dtype=float)
+    target_early_att = np.where(peak_flags, peak_p, normal_n).astype(float)
+    target_late_att = np.where(peak_flags, peak_p, normal_n).astype(float)
+    target_night_att = np.full(days_in_month, float(normal_n), dtype=float)
+    needed_att = target_early_att + target_late_att + target_night_att
 
     leave_frac = leave_pct / 100.0
     total_att_leave = leave_frac * attendants * (5.0 / 7.0) * days_in_month
@@ -141,12 +143,23 @@ def build_month(
             ot_used[idx] = alloc
             remaining_ot -= alloc
 
-    unfilled_att = np.maximum(0.0, shortfall_att - ot_used)
+    covered_att = avail_att + ot_used
+    unfilled_att = np.maximum(0.0, needed_att - covered_att)
     unfilled_att = np.where(unfilled_att < 0.01, 0.0, unfilled_att)
 
-    avail_drv = np.full(days_in_month, drivers * (5.0 / 7.0) * (1.0 - leave_frac), dtype=float)
-    drv_short = np.maximum(0.0, needed_drv - avail_drv)
-    drv_short = np.where(drv_short < 0.01, 0.0, drv_short)
+    # Split covered attendants and drivers proportionally across Early / Late / Night
+    shares_e = target_early_att / np.maximum(needed_att, 1e-9)
+    shares_l = target_late_att / np.maximum(needed_att, 1e-9)
+    shares_n = target_night_att / np.maximum(needed_att, 1e-9)
+
+    att_early = covered_att * shares_e
+    att_late = covered_att * shares_l
+    att_night = covered_att * shares_n
+
+    avail_drv_daily = drivers * (5.0 / 7.0) * (1.0 - leave_frac)
+    drv_per_shift = avail_drv_daily / 3.0
+    drv_short_daily = np.maximum(0.0, 3.0 - avail_drv_daily)
+    drv_short_daily = np.where(drv_short_daily < 0.01, 0.0, drv_short_daily)
 
     hourly_rate = salary / HOURS_PER_MONTH_REF
     ot_mults = np.where(sun_or_ph, 2.0, 1.5)
@@ -171,11 +184,18 @@ def build_month(
             "is_peak": peak_flags,
             "needed": needed_att,
             "available": np.round(avail_att, 1),
-            "avail_plus_ot": np.round(avail_att + ot_used, 1),
+            "avail_plus_ot": np.round(covered_att, 1),
             "shortfall": np.round(shortfall_att, 1),
             "overtime": np.round(ot_used, 1),
             "unfilled": np.round(unfilled_att, 1),
-            "driver_short": np.round(drv_short, 1),
+            "target_early": target_early_att,
+            "target_late": target_late_att,
+            "target_night": target_night_att,
+            "att_early": np.round(att_early, 1),
+            "att_late": np.round(att_late, 1),
+            "att_night": np.round(att_night, 1),
+            "drv_per_shift": np.round(np.full(days_in_month, drv_per_shift), 1),
+            "driver_short": np.round(drv_short_daily, 1),
             "ot_cost": np.round(ot_cost_daily, 2),
         }
     )
@@ -185,7 +205,7 @@ def build_month(
         "needed_shifts": float(needed_att.sum()),
         "ot_used": float(ot_used.sum()),
         "unfilled_shifts": float(unfilled_att.sum()),
-        "driver_shifts_short": float(drv_short.sum()),
+        "driver_shifts_short": float(drv_short_daily.sum()),
         "ot_hrs_per_att_wk": ot_hours_per_att_per_week,
         "base_cost": base_cost,
         "scenario_cost": scenario_cost,
@@ -320,7 +340,6 @@ def main() -> None:
     unfilled_val = summary["unfilled_shifts"]
     ot_wk = summary["ot_hrs_per_att_wk"]
 
-    # Verdict banner
     if unfilled_val == 0 and delta_cost <= 0:
         st.success(f"Covers every shift and saves {format_zar(abs(delta_cost))} vs today.")
     elif unfilled_val == 0 and delta_cost > 0:
@@ -328,14 +347,12 @@ def main() -> None:
     else:
         st.warning(f"Still {unfilled_val:.1f} attendant shifts short this month ({format_delta_zar(delta_cost)} vs today).")
 
-    # Row 1: Coverage KPIs
     r1 = st.columns(4)
     r1[0].metric("Peak days", f"{summary['peak_days']}")
     r1[1].metric("Shifts needed", f"{summary['needed_shifts']:.0f}")
     r1[2].metric("Shifts short", f"{unfilled_val:.1f}", delta="OK" if unfilled_val == 0 else "Action needed", delta_color="off")
     r1[3].metric("Driver shifts short", f"{summary['driver_shifts_short']:.1f}")
 
-    # Row 2: Overtime & Cost KPIs
     r2 = st.columns(3)
     r2[0].metric("Overtime shifts used", f"{summary['ot_used']:.1f}")
     r2[1].metric(
@@ -351,8 +368,9 @@ def main() -> None:
         delta_color="inverse",
     )
 
-    # Tabs for clean owner reading
-    tab_chart, tab_cost, tab_table = st.tabs(["Daily gaps chart", "Cost breakdown", "Short days table"])
+    tab_chart, tab_days, tab_cost, tab_table = st.tabs(
+        ["Daily gaps chart", "Day-by-day shifts", "Cost breakdown", "Short days table"]
+    )
 
     with tab_chart:
         normal_df = df[~df["is_peak"]]
@@ -427,6 +445,45 @@ def main() -> None:
         )
         st.plotly_chart(fig, use_container_width=True)
 
+    with tab_days:
+        st.caption("Covered attendants per shift (06:00–15:00 Early, 13:00–22:00 Late, 21:00–06:00 Night) plus driver count per shift.")
+        shift_fig = go.Figure()
+        shift_fig.add_trace(go.Bar(x=df["day"], y=df["att_early"], name="Early (06–15)", marker_color="#3B82F6"))
+        shift_fig.add_trace(go.Bar(x=df["day"], y=df["att_late"], name="Late (13–22)", marker_color="#F59E0B"))
+        shift_fig.add_trace(go.Bar(x=df["day"], y=df["att_night"], name="Night (21–06)", marker_color="#1E293B"))
+        shift_fig.update_layout(
+            barmode="group",
+            xaxis=dict(title="Day of month", dtick=1),
+            yaxis_title="Attendants on shift",
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+            height=340,
+        )
+        st.plotly_chart(shift_fig, use_container_width=True)
+
+        day_view = pd.DataFrame(
+            {
+                "Date": df["date"].astype(str),
+                "Day": df["weekday"],
+                "Type": df["peak"],
+                "Early Crew": [f"{a:.1f} / {t:.0f}" for a, t in zip(df["att_early"], df["target_early"])],
+                "Late Crew": [f"{a:.1f} / {t:.0f}" for a, t in zip(df["att_late"], df["target_late"])],
+                "Night Crew": [f"{a:.1f} / {t:.0f}" for a, t in zip(df["att_night"], df["target_night"])],
+                "Drv / Shift": [f"{d:.1f} / 1" for d in df["drv_per_shift"]],
+                "Crew Short": df["unfilled"],
+            }
+        )
+        styled_days = day_view.style.map(
+            lambda v: "background-color: #FEE2E2; color: #991B1B; font-weight: 600;" if float(v) > 0 else "",
+            subset=["Crew Short"],
+        )
+        st.dataframe(styled_days, use_container_width=True, hide_index=True)
+        st.download_button(
+            "Download day-by-day shifts (CSV)",
+            data=day_view.to_csv(index=False).encode("utf-8"),
+            file_name=f"day_by_day_shifts_{year}_{month:02d}.csv",
+            mime="text/csv",
+        )
+
     with tab_cost:
         c_left, c_right = st.columns([2, 1])
         with c_left:
@@ -447,11 +504,7 @@ def main() -> None:
                     marker_color="#F59E0B",
                 )
             )
-            cost_fig.update_layout(
-                barmode="stack",
-                yaxis_title="ZAR (R) / month",
-                height=340,
-            )
+            cost_fig.update_layout(barmode="stack", yaxis_title="ZAR (R) / month", height=340)
             st.plotly_chart(cost_fig, use_container_width=True)
         with c_right:
             st.metric("Today total (est.)", format_zar(today_cost))
