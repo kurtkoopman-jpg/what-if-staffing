@@ -531,7 +531,7 @@ with tab_cost:
             st.metric("Scenario overtime", format_zar(summary["ot_cost"]))
             st.metric("Net difference", format_delta_zar(delta_cost))
 
-    with tab_table:
+with tab_table:
         short_days = df[df["unfilled_whole"] > 0][
             ["date", "weekday", "peak", "needed", "filled_whole", "overtime", "unfilled_whole"]
         ].rename(columns={"filled_whole": "filled", "unfilled_whole": "short"}).copy()
