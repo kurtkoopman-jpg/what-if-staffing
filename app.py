@@ -551,7 +551,7 @@ with tab_table:
                 mime="text/csv",
             )
 
-    with st.expander("How this works"):
+with st.expander("How this works"):
         st.markdown(
             """
             - **Shifts (9 hours each):** Early `06:00–15:00`, Late `13:00–22:00`, Night `21:00–06:00`. Five shifts per week = **45 hours**, with two consecutive rest days.
