@@ -147,7 +147,8 @@ def build_month(
     unfilled_att = np.maximum(0.0, needed_att - covered_att)
     unfilled_att = np.where(unfilled_att < 0.01, 0.0, unfilled_att)
 
-    covered_int = np.floor(covered_att + 1e-9).astype(int)
+    # Whole-person daily allocation using largest-remainder rounding so totals move every step
+    covered_int = np.rint(covered_att).astype(int)
     att_early = np.zeros(days_in_month, dtype=int)
     att_late = np.zeros(days_in_month, dtype=int)
     att_night = np.zeros(days_in_month, dtype=int)
@@ -170,8 +171,8 @@ def build_month(
     covered_whole_sum = att_early + att_late + att_night
     unfilled_whole = np.maximum(0, needed_att.astype(int) - covered_whole_sum)
 
-    avail_drv_daily = drivers * (5.0 / 7.0) * (1.0 - leave_frac)
-    drv_covered_day = int(np.floor(float(avail_drv_daily) + 1e-9))
+    avail_drv_daily = float(drivers * (5.0 / 7.0) * (1.0 - leave_frac))
+    drv_covered_day = int(np.rint(avail_drv_daily))
     drv_short_daily = np.maximum(0.0, 3.0 - avail_drv_daily)
     drv_short_daily = np.where(drv_short_daily < 0.01, 0.0, drv_short_daily)
 
@@ -331,7 +332,10 @@ def main() -> None:
         drivers = st.slider("Drivers on staff", 3, 8, key="drivers")
         normal_n = st.slider("Normal day crew / shift (N)", 2, 6, key="normal_n")
         peak_p = st.slider("Peak day crew / shift (P)", 2, 8, key="peak_p")
-        st.caption(f"Daily targets: Normal = {3*normal_n} shifts ({normal_n}/shift) · Peak = {2*peak_p+normal_n} shifts ({peak_p},{peak_p},{normal_n})")
+        st.caption(
+            f"Daily targets: Normal = {3*normal_n} shifts ({normal_n}/shift) · "
+            f"Peak = {2*peak_p+normal_n} shifts ({peak_p},{peak_p},{normal_n})"
+        )
         leave_pct = st.slider("Leave & absence allowance (%)", 0, 20, key="leave_pct")
         ot_shifts_cap = st.slider("Max overtime shifts / month", 0, 250, key="ot_shifts_cap")
         salary = st.number_input("Monthly salary (R)", min_value=1000, max_value=50000, step=500, key="salary")
@@ -391,12 +395,11 @@ def main() -> None:
         delta_color="inverse",
     )
 
-st.caption(f"Debug: att={attendants}, avail_sum={df['available'].sum():.1f}, filled_sum={df['filled_whole'].sum()}, short_sum={df['unfilled_whole'].sum()}")
-tab_chart, tab_days, tab_cost, tab_table = st.tabs(
+    tab_chart, tab_days, tab_cost, tab_table = st.tabs(
         ["Daily gaps chart", "Day-by-day shifts", "Cost breakdown", "Short days table"]
     )
 
-with tab_chart:
+    with tab_chart:
         normal_df = df[~df["is_peak"]]
         peak_df = df[df["is_peak"]]
 
@@ -450,7 +453,7 @@ with tab_chart:
         )
         st.plotly_chart(fig, use_container_width=True)
 
-with tab_days:
+    with tab_days:
         b1, b2, b3, b4, b5 = st.columns(5)
         b1.metric("Needed", f"{summary['needed_shifts']:.0f}")
         b2.metric("Base avail", f"{summary['base_avail_shifts']:.0f}")
@@ -503,7 +506,7 @@ with tab_days:
             mime="text/csv",
         )
 
-with tab_cost:
+    with tab_cost:
         c_left, c_right = st.columns([2, 1])
         with c_left:
             cost_fig = go.Figure()
@@ -531,7 +534,7 @@ with tab_cost:
             st.metric("Scenario overtime", format_zar(summary["ot_cost"]))
             st.metric("Net difference", format_delta_zar(delta_cost))
 
-with tab_table:
+    with tab_table:
         short_days = df[df["unfilled_whole"] > 0][
             ["date", "weekday", "peak", "needed", "filled_whole", "overtime", "unfilled_whole"]
         ].rename(columns={"filled_whole": "filled", "unfilled_whole": "short"}).copy()
@@ -551,7 +554,7 @@ with tab_table:
                 mime="text/csv",
             )
 
-with st.expander("How this works"):
+    with st.expander("How this works"):
         st.markdown(
             """
             - **Shifts (9 hours each):** Early `06:00–15:00`, Late `13:00–22:00`, Night `21:00–06:00`. Five shifts per week = **45 hours**, with two consecutive rest days.
