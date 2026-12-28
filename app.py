@@ -503,7 +503,7 @@ with tab_days:
             mime="text/csv",
         )
 
-    with tab_cost:
+with tab_cost:
         c_left, c_right = st.columns([2, 1])
         with c_left:
             cost_fig = go.Figure()
