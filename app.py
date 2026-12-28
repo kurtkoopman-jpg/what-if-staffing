@@ -34,9 +34,13 @@ def format_zar(amount: float) -> str:
     return f"R {amount:,.0f}"
 
 
+def format_delta_zar(delta: float) -> str:
+    sign = "+" if delta > 0 else "-" if delta < 0 else ""
+    return f"{sign}R {abs(delta):,.0f}"
+
+
 def is_peak(d: dt.date) -> bool:
-    """Peak days: every Tuesday, the 15th, and 25th through 2nd."""
-    last_day = calendar.monthrange(d.year, d.month)[1]
+    """Peak days: every Tuesday, the 15th, 25th through 2nd, and SA public holidays."""
     in_month_end_window = d.day >= 25 or d.day <= 2
     in_mid_month_peak = d.day == 15
     is_tuesday = d.weekday() == 1
@@ -81,7 +85,6 @@ def _flexible_available_before_leave(
     total_need = float(target_need.sum())
 
     if total_work_slots <= total_need:
-        # Proportionally scale down if even zero-rest couldn't hit need
         ratio = total_work_slots / max(total_need, 1e-9)
         return np.clip(target_need * ratio, 0.0, float(staff))
 
@@ -127,7 +130,6 @@ def build_month(
     avail_att = np.maximum(0.0, avail_att_raw - att_leave_daily)
     shortfall_att = np.maximum(0.0, needed_att - avail_att)
 
-    # Allocate monthly OT shifts to the largest shortfalls first
     ot_used = np.zeros(days_in_month, dtype=float)
     remaining_ot = float(max(0, ot_shifts_cap))
     if remaining_ot > 0 and shortfall_att.sum() > 0:
@@ -150,7 +152,8 @@ def build_month(
     ot_mults = np.where(sun_or_ph, 2.0, 1.5)
     ot_cost_daily = ot_used * SHIFT_HOURS * hourly_rate * ot_mults
     total_ot_cost = float(ot_cost_daily.sum())
-    scenario_cost = (attendants + drivers) * salary + total_ot_cost
+    base_cost = float((attendants + drivers) * salary)
+    scenario_cost = base_cost + total_ot_cost
 
     weeks_in_month = days_in_month / 7.0
     ot_hours_per_att_per_week = (
@@ -167,12 +170,12 @@ def build_month(
             "peak": np.where(peak_flags, "Peak", "Normal"),
             "is_peak": peak_flags,
             "needed": needed_att,
-            "available": np.round(avail_att, 2),
-            "avail_plus_ot": np.round(avail_att + ot_used, 2),
-            "shortfall": np.round(shortfall_att, 2),
-            "overtime": np.round(ot_used, 2),
-            "unfilled": np.round(unfilled_att, 2),
-            "driver_short": np.round(drv_short, 2),
+            "available": np.round(avail_att, 1),
+            "avail_plus_ot": np.round(avail_att + ot_used, 1),
+            "shortfall": np.round(shortfall_att, 1),
+            "overtime": np.round(ot_used, 1),
+            "unfilled": np.round(unfilled_att, 1),
+            "driver_short": np.round(drv_short, 1),
             "ot_cost": np.round(ot_cost_daily, 2),
         }
     )
@@ -184,6 +187,7 @@ def build_month(
         "unfilled_shifts": float(unfilled_att.sum()),
         "driver_shifts_short": float(drv_short.sum()),
         "ot_hrs_per_att_wk": ot_hours_per_att_per_week,
+        "base_cost": base_cost,
         "scenario_cost": scenario_cost,
         "ot_cost": total_ot_cost,
         "hourly_rate": hourly_rate,
@@ -237,20 +241,43 @@ def _apply_proposed_preset() -> None:
     st.session_state.block_25_to_2 = True
 
 
+def _apply_lean_saving_preset() -> None:
+    st.session_state.attendants = 18
+    st.session_state.drivers = 4
+    st.session_state.ot_shifts_cap = 40
+    st.session_state.block_25_to_2 = True
+
+
 def main() -> None:
     st.set_page_config(page_title="Forecourt Staffing What-If", layout="wide")
+    st.markdown(
+        """
+        <style>
+        .block-container {padding-top: 1.5rem; padding-bottom: 2.5rem;}
+        div[data-testid="stMetric"] {
+            background: #F8FAFC;
+            border: 1px solid #E2E8F0;
+            border-radius: 10px;
+            padding: 12px 14px;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
     _init_state()
 
     st.title("Forecourt Staffing What-If")
-    st.caption("24/7 South African filling-station capacity, BCEA 45h/week guardrails, and overtime cost comparison.")
+    st.caption("Plain-English capacity & cost check for a 24/7 South African filling station (9-hour shifts, 45h/week cap).")
 
     with st.sidebar:
-        st.header("Presets")
-        c1, c2 = st.columns(2)
-        c1.button("Show today", on_click=_apply_today_preset, use_container_width=True)
-        c2.button("Show proposed plan", on_click=_apply_proposed_preset, use_container_width=True)
+        st.header("Quick Presets")
+        p1, p2 = st.columns(2)
+        p1.button("Show today", on_click=_apply_today_preset, use_container_width=True)
+        p2.button("Full buffer", on_click=_apply_proposed_preset, use_container_width=True)
+        st.button("Lean saving (18+4, 40 OT)", on_click=_apply_lean_saving_preset, use_container_width=True)
 
-        st.header("Controls")
+        st.divider()
+        st.header("Inputs")
         year = st.selectbox("Year", options=[2026, 2027, 2028], key="year")
         month = st.selectbox(
             "Month",
@@ -260,10 +287,10 @@ def main() -> None:
         )
         attendants = st.slider("Attendants on staff", 8, 30, key="attendants")
         drivers = st.slider("Drivers on staff", 3, 8, key="drivers")
-        normal_n = st.slider("Attendants per shift, normal day (N)", 2, 6, key="normal_n")
-        peak_p = st.slider("Attendants per shift, peak day (P)", 3, 8, key="peak_p")
-        leave_pct = st.slider("Leave and absence allowance (%)", 0, 20, key="leave_pct")
-        ot_shifts_cap = st.slider("Overtime shifts allowed per month", 0, 250, key="ot_shifts_cap")
+        normal_n = st.slider("Normal day crew / shift (N)", 2, 6, key="normal_n")
+        peak_p = st.slider("Peak day crew / shift (P)", 3, 8, key="peak_p")
+        leave_pct = st.slider("Leave & absence allowance (%)", 0, 20, key="leave_pct")
+        ot_shifts_cap = st.slider("Max overtime shifts / month", 0, 250, key="ot_shifts_cap")
         salary = st.number_input("Monthly salary (R)", min_value=1000, max_value=50000, step=500, key="salary")
         block_25_to_2 = st.checkbox("Block annual leave 25th–2nd", key="block_25_to_2")
         rest_model = st.radio(
@@ -290,144 +317,175 @@ def main() -> None:
     )
     today_cost = cost_today(year, month, float(salary))
     delta_cost = summary["scenario_cost"] - today_cost
-
-    # Headline KPIs
-    m1, m2, m3, m4, m5, m6, m7 = st.columns(7)
-    m1.metric("Peak days", f"{summary['peak_days']}")
-    m2.metric("Shifts needed", f"{summary['needed_shifts']:.0f}")
-    m3.metric("OT shifts used", f"{summary['ot_used']:.1f}")
     unfilled_val = summary["unfilled_shifts"]
-    m4.metric("Shifts short (unfilled)", f"{unfilled_val:.1f}")
-    if unfilled_val > 0:
-        m4.markdown(":red[Unfilled shifts above 0]")
-    m5.metric("Driver shifts short", f"{summary['driver_shifts_short']:.1f}")
     ot_wk = summary["ot_hrs_per_att_wk"]
-    m6.metric("OT hrs / attendant / wk", f"{ot_wk:.1f}h")
-    if ot_wk > 10.0:
-        m6.markdown(":red[Exceeds 10h/wk BCEA limit]")
-    m7.metric(
+
+    # Verdict banner
+    if unfilled_val == 0 and delta_cost <= 0:
+        st.success(f"Covers every shift and saves {format_zar(abs(delta_cost))} vs today.")
+    elif unfilled_val == 0 and delta_cost > 0:
+        st.info(f"Covers every shift (zero unfilled), but costs {format_zar(delta_cost)} more than today.")
+    else:
+        st.warning(f"Still {unfilled_val:.1f} attendant shifts short this month ({format_delta_zar(delta_cost)} vs today).")
+
+    # Row 1: Coverage KPIs
+    r1 = st.columns(4)
+    r1[0].metric("Peak days", f"{summary['peak_days']}")
+    r1[1].metric("Shifts needed", f"{summary['needed_shifts']:.0f}")
+    r1[2].metric("Shifts short", f"{unfilled_val:.1f}", delta="OK" if unfilled_val == 0 else "Action needed", delta_color="off")
+    r1[3].metric("Driver shifts short", f"{summary['driver_shifts_short']:.1f}")
+
+    # Row 2: Overtime & Cost KPIs
+    r2 = st.columns(3)
+    r2[0].metric("Overtime shifts used", f"{summary['ot_used']:.1f}")
+    r2[1].metric(
+        "OT hrs / attendant / wk",
+        f"{ot_wk:.1f}h",
+        delta="Over 10h BCEA limit" if ot_wk > 10.0 else "Within 10h limit",
+        delta_color="inverse" if ot_wk > 10.0 else "off",
+    )
+    r2[2].metric(
         "Monthly cost vs today",
         format_zar(summary["scenario_cost"]),
-        delta=f"{delta_cost:+,.0f}".replace("+", "+R ").replace("-", "-R "),
+        delta=format_delta_zar(delta_cost),
         delta_color="inverse",
     )
 
-    # Main Plotly chart
-    st.subheader("Where the gaps are")
-    normal_df = df[~df["is_peak"]]
-    peak_df = df[df["is_peak"]]
+    # Tabs for clean owner reading
+    tab_chart, tab_cost, tab_table = st.tabs(["Daily gaps chart", "Cost breakdown", "Short days table"])
 
-    fig = go.Figure()
-    fig.add_trace(
-        go.Bar(
-            x=normal_df["day"],
-            y=normal_df["needed"],
-            name="Needed (Normal)",
-            marker_color="#7CC6FE",
-            customdata=normal_df["weekday"],
-            hovertemplate="Day %{x} (%{customdata})<br>Needed: %{y:.1f}<extra></extra>",
-        )
-    )
-    fig.add_trace(
-        go.Bar(
-            x=peak_df["day"],
-            y=peak_df["needed"],
-            name="Needed (Peak)",
-            marker_color="#F59E0B",
-            customdata=peak_df["weekday"],
-            hovertemplate="Day %{x} (%{customdata})<br>Needed: %{y:.1f}<extra></extra>",
-        )
-    )
-    fig.add_trace(
-        go.Bar(
-            x=df["day"],
-            y=df["unfilled"],
-            name="Shifts short (unfilled)",
-            marker_color="#DC2626",
-            customdata=df["weekday"],
-            hovertemplate="Day %{x} (%{customdata})<br>Unfilled: %{y:.1f}<extra></extra>",
-        )
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=df["day"],
-            y=df["available"],
-            name="Staff available",
-            mode="lines",
-            line=dict(color="#111827", width=2.5, shape="hv"),
-            customdata=df["weekday"],
-            hovertemplate="Day %{x} (%{customdata})<br>Available: %{y:.1f}<extra></extra>",
-        )
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=df["day"],
-            y=df["avail_plus_ot"],
-            name="Available + overtime",
-            mode="lines",
-            line=dict(color="#16A34A", width=2, dash="dash", shape="hv"),
-            customdata=df["weekday"],
-            hovertemplate="Day %{x} (%{customdata})<br>Avail + OT: %{y:.1f}<extra></extra>",
-        )
-    )
-    today_line = BASELINE_STAFF * (5.0 / 7.0) * (1.0 - leave_pct / 100.0) + (BASELINE_OT_SHIFTS / len(df))
-    fig.add_trace(
-        go.Scatter(
-            x=df["day"],
-            y=np.full(len(df), today_line),
-            name="Today: 10 staff + today's overtime",
-            mode="lines",
-            line=dict(color="#6B7280", width=2, dash="dot"),
-            hovertemplate="Today proxy: %{y:.1f} shifts/day<extra></extra>",
-        )
-    )
-    fig.update_layout(
-        barmode="overlay",
-        xaxis_title="Day of month",
-        yaxis_title="Shifts",
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-        height=440,
-    )
-    st.plotly_chart(fig, use_container_width=True)
+    with tab_chart:
+        normal_df = df[~df["is_peak"]]
+        peak_df = df[df["is_peak"]]
 
-    # Cost comparison bar chart
-    st.subheader("Monthly cost comparison")
-    cost_fig = go.Figure(
-        go.Bar(
-            x=["Today", "This scenario"],
-            y=[today_cost, summary["scenario_cost"]],
-            text=[format_zar(today_cost), format_zar(summary["scenario_cost"])],
-            textposition="auto",
-            marker_color=["#6B7280", "#2563EB" if delta_cost <= 0 else "#DC2626"],
+        fig = go.Figure()
+        fig.add_trace(
+            go.Bar(
+                x=normal_df["day"],
+                y=normal_df["needed"],
+                name="Needed (Normal)",
+                marker_color="#93C5FD",
+                customdata=normal_df["weekday"],
+                hovertemplate="Day %{x} (%{customdata}) — Normal<br>Needed: %{y:.1f}<extra></extra>",
+            )
         )
-    )
-    cost_fig.update_layout(yaxis_title="ZAR (R)", height=300)
-    st.plotly_chart(cost_fig, use_container_width=True)
-
-    # Short days table
-    st.subheader("Short days")
-    short_days = df[df["unfilled"] > 0][
-        ["date", "weekday", "peak", "needed", "available", "overtime", "unfilled"]
-    ].copy()
-    if short_days.empty:
-        st.success("No short days")
-    else:
-        short_days["date"] = short_days["date"].astype(str)
-        styled = short_days.style.applymap(
-            lambda _: "background-color: #FEE2E2; color: #991B1B; font-weight: 600;",
-            subset=["unfilled"],
+        fig.add_trace(
+            go.Bar(
+                x=peak_df["day"],
+                y=peak_df["needed"],
+                name="Needed (Peak)",
+                marker_color="#F59E0B",
+                customdata=peak_df["weekday"],
+                hovertemplate="Day %{x} (%{customdata}) — Peak<br>Needed: %{y:.1f}<extra></extra>",
+            )
         )
-        st.dataframe(styled, use_container_width=True, hide_index=True)
+        fig.add_trace(
+            go.Bar(
+                x=df["day"],
+                y=df["unfilled"],
+                name="Shifts short (unfilled)",
+                marker_color="#DC2626",
+                customdata=df["weekday"],
+                hovertemplate="Day %{x} (%{customdata})<br>Short: %{y:.1f}<extra></extra>",
+            )
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=df["day"],
+                y=df["available"],
+                name="Staff available",
+                mode="lines",
+                line=dict(color="#0F172A", width=3, shape="hv"),
+            )
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=df["day"],
+                y=df["avail_plus_ot"],
+                name="Available + overtime",
+                mode="lines",
+                line=dict(color="#16A34A", width=2.2, dash="dash", shape="hv"),
+            )
+        )
+        today_line = BASELINE_STAFF * (5.0 / 7.0) * (1.0 - leave_pct / 100.0) + (BASELINE_OT_SHIFTS / len(df))
+        fig.add_trace(
+            go.Scatter(
+                x=df["day"],
+                y=np.full(len(df), today_line),
+                name="Today proxy (14 staff + OT)",
+                mode="lines",
+                line=dict(color="#64748B", width=2, dash="dot"),
+            )
+        )
+        fig.update_layout(
+            barmode="overlay",
+            xaxis=dict(title="Day of month", dtick=1),
+            yaxis_title="Shifts / day",
+            legend=dict(orientation="h", yanchor="bottom", y=1.04, xanchor="left", x=0),
+            height=450,
+            margin=dict(t=70, b=40),
+        )
+        st.plotly_chart(fig, use_container_width=True)
 
-    # Plain-English explanation
+    with tab_cost:
+        c_left, c_right = st.columns([2, 1])
+        with c_left:
+            cost_fig = go.Figure()
+            cost_fig.add_trace(
+                go.Bar(
+                    name="Base salaries",
+                    x=["Today (14 staff)", "This scenario"],
+                    y=[BASELINE_STAFF * salary, summary["base_cost"]],
+                    marker_color="#334155",
+                )
+            )
+            cost_fig.add_trace(
+                go.Bar(
+                    name="Overtime pay",
+                    x=["Today (est.)", "This scenario"],
+                    y=[max(0.0, today_cost - BASELINE_STAFF * salary), summary["ot_cost"]],
+                    marker_color="#F59E0B",
+                )
+            )
+            cost_fig.update_layout(
+                barmode="stack",
+                yaxis_title="ZAR (R) / month",
+                height=340,
+            )
+            st.plotly_chart(cost_fig, use_container_width=True)
+        with c_right:
+            st.metric("Today total (est.)", format_zar(today_cost))
+            st.metric("Scenario base pay", format_zar(summary["base_cost"]))
+            st.metric("Scenario overtime", format_zar(summary["ot_cost"]))
+            st.metric("Net difference", format_delta_zar(delta_cost))
+
+    with tab_table:
+        short_days = df[df["unfilled"] > 0][
+            ["date", "weekday", "peak", "needed", "available", "overtime", "unfilled"]
+        ].copy()
+        if short_days.empty:
+            st.success("No short days")
+        else:
+            short_days["date"] = short_days["date"].astype(str)
+            styled = short_days.style.map(
+                lambda _: "background-color: #FEE2E2; color: #991B1B; font-weight: 600;",
+                subset=["unfilled"],
+            )
+            st.dataframe(styled, use_container_width=True, hide_index=True)
+            st.download_button(
+                "Download short days (CSV)",
+                data=short_days.to_csv(index=False).encode("utf-8"),
+                file_name=f"short_days_{year}_{month:02d}.csv",
+                mime="text/csv",
+            )
+
     with st.expander("How this works"):
         st.markdown(
             """
-            - **Shifts (9 hours each):** Early `06:00–15:00`, Late `13:00–22:00`, Night `21:00–06:00`. Five shifts per week equals **45 hours**, with two consecutive rest days.
-            - **Peak days:** Every Tuesday, the **15th**, **25th through 2nd**, and South African public holidays. On peak days we target **P** attendants on Early and Late, and **N** on Night; on normal days we target **N** on every shift.
-            - **Drivers:** 1 driver on every shift, every day (3 driver shifts per day).
-            - **Overtime & pay:** Overtime is paid at **1.5×** Monday–Saturday and **2×** on Sundays and public holidays, with a **10 hours/person/week** BCEA guideline.
-            - **Leave blocking:** Turning on *Block annual leave 25th–2nd* keeps planned leave off busy pay/month-end periods and spreads it across the rest of the month.
+            - **Shifts (9 hours each):** Early `06:00–15:00`, Late `13:00–22:00`, Night `21:00–06:00`. Five shifts per week = **45 hours**, with two consecutive rest days.
+            - **Peak days:** Every Tuesday, the **15th**, **25th through 2nd**, and South African public holidays. Peak days target **P** attendants on Early and Late, and **N** on Night; normal days target **N** on every shift.
+            - **Drivers:** 1 driver per shift, every day (3 driver shifts/day).
+            - **Overtime & pay:** **1.5×** Monday–Saturday and **2×** on Sundays and public holidays, with a **10 hours/person/week** BCEA guideline.
             """
         )
 
