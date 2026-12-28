@@ -391,7 +391,7 @@ def main() -> None:
         delta_color="inverse",
     )
 
-    st.caption(f"Debug: att={attendants}, avail_sum={df['available'].sum():.1f}, filled_sum={df['filled_whole'].sum()}, short_sum={df['unfilled_whole'].sum()}")
+st.caption(f"Debug: att={attendants}, avail_sum={df['available'].sum():.1f}, filled_sum={df['filled_whole'].sum()}, short_sum={df['unfilled_whole'].sum()}")
 tab_chart, tab_days, tab_cost, tab_table = st.tabs(
         ["Daily gaps chart", "Day-by-day shifts", "Cost breakdown", "Short days table"]
     )
