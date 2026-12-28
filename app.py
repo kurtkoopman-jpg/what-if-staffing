@@ -171,7 +171,7 @@ def build_month(
     unfilled_whole = np.maximum(0, needed_att.astype(int) - covered_whole_sum)
 
     avail_drv_daily = drivers * (5.0 / 7.0) * (1.0 - leave_frac)
-    drv_covered_day = int(np.floor(avail_drv_daily.mean() + 1e-9))
+    drv_covered_day = int(np.floor(float(avail_drv_daily) + 1e-9))
     drv_short_daily = np.maximum(0.0, 3.0 - avail_drv_daily)
     drv_short_daily = np.where(drv_short_daily < 0.01, 0.0, drv_short_daily)
 
