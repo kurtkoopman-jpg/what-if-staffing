@@ -97,6 +97,28 @@ def _flexible_available_before_leave(
     return np.clip(avail, 0.0, float(staff))
 
 
+def _largest_remainder_round(values: np.ndarray) -> np.ndarray:
+    """Round daily floats to whole shifts while preserving the monthly sum."""
+    n = len(values)
+    if n == 0:
+        return np.zeros(0, dtype=int)
+    floors = np.floor(np.maximum(values, 0.0) + 1e-9).astype(int)
+    target_sum = int(round(float(np.maximum(values, 0.0).sum())))
+    rem_shifts = target_sum - int(floors.sum())
+    if rem_shifts > 0:
+        fracs = np.maximum(values, 0.0) - floors
+        order = np.argsort(-fracs, kind="mergesort")
+        for idx in order[:rem_shifts]:
+            floors[idx] += 1
+    elif rem_shifts < 0:
+        fracs = np.maximum(values, 0.0) - floors
+        order = np.argsort(fracs, kind="mergesort")
+        for idx in order[: abs(rem_shifts)]:
+            if floors[idx] > 0:
+                floors[idx] -= 1
+    return floors
+
+
 def build_month(
     year: int,
     month: int,
@@ -147,8 +169,8 @@ def build_month(
     unfilled_att = np.maximum(0.0, needed_att - covered_att)
     unfilled_att = np.where(unfilled_att < 0.01, 0.0, unfilled_att)
 
-    # Whole-person daily allocation using largest-remainder rounding so totals move every step
-    covered_int = np.rint(covered_att).astype(int)
+    # Whole-person daily allocation using largest-remainder rounding so monthly totals move every step
+    covered_int = _largest_remainder_round(covered_att)
     att_early = np.zeros(days_in_month, dtype=int)
     att_late = np.zeros(days_in_month, dtype=int)
     att_night = np.zeros(days_in_month, dtype=int)
