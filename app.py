@@ -450,7 +450,7 @@ with tab_chart:
         )
         st.plotly_chart(fig, use_container_width=True)
 
-    with tab_days:
+with tab_days:
         b1, b2, b3, b4, b5 = st.columns(5)
         b1.metric("Needed", f"{summary['needed_shifts']:.0f}")
         b2.metric("Base avail", f"{summary['base_avail_shifts']:.0f}")
