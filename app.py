@@ -283,7 +283,6 @@ def build_proposed_roster(
         if count <= 0:
             return [], [], ot_budget
 
-        # Build base working matrix: True = available, False = Rest
         is_working = np.ones((count, n_days), dtype=bool)
         if rest_model.startswith("Fixed"):
             for e in range(count):
@@ -293,33 +292,35 @@ def build_proposed_roster(
                     if d.weekday() in rest_days:
                         is_working[e, di] = False
         else:
-            # Flexible: put 2 rest days/week on normal (non-peak) days where possible
-            # Group by ISO week
+            # Flexible: place 2 rest days/week on normal days with the fewest people already off
             week_buckets: Dict[Tuple[int, int], List[int]] = {}
             for di, d in enumerate(dates):
                 iso = d.isocalendar()
                 week_buckets.setdefault((iso[0], iso[1]), []).append(di)
 
+            off_counts = np.zeros(n_days, dtype=int)
             for _, day_idxs in week_buckets.items():
-                normal_idxs = [i for i in day_idxs if not peak_flags[i]]
-                peak_idxs = [i for i in day_idxs if peak_flags[i]]
-                # Prefer normal days first, staggered across staff
+                rest_quota = 2 if len(day_idxs) >= 5 else 1
                 for e in range(count):
-                    pool = normal_idxs[e % max(1, len(normal_idxs)):] + normal_idxs[:e % max(1, len(normal_idxs))]
-                    pool += peak_idxs[e % max(1, len(peak_idxs)):] + peak_idxs[:e % max(1, len(peak_idxs))]
-                    rest_quota = 2 if len(day_idxs) >= 5 else 1
-                    for r_idx in pool[:rest_quota]:
+                    ranked = sorted(
+                        day_idxs,
+                        key=lambda i: (
+                            1 if peak_flags[i] else 0,
+                            off_counts[i],
+                            (i + e) % max(1, len(day_idxs)),
+                        ),
+                    )
+                    for r_idx in ranked[:rest_quota]:
                         is_working[e, r_idx] = False
+                        off_counts[r_idx] += 1
 
         grid = [["R" for _ in range(n_days)] for _ in range(count)]
         normal_shifts_done = np.zeros(count, dtype=int)
         ot_shifts_done = np.zeros(count, dtype=int)
         rem_ot = int(max(0, ot_budget))
 
-        # First pass: assign normal working staff to E / L / N up to target
         for di in range(n_days):
             avail_staff = [e for e in range(count) if is_working[e, di]]
-            # Fair rotation: fewest shifts worked so far first
             avail_staff.sort(key=lambda e: (normal_shifts_done[e], (e + di) % max(1, count)))
             need_e, need_l, need_n = target_e[di], target_l[di], target_n[di]
             used = set()
@@ -336,12 +337,10 @@ def build_proposed_roster(
                     used.add(e)
                     assigned += 1
 
-            # Any remaining working staff beyond target show as "S" (Spare / Standby)
             for e in avail_staff:
                 if e not in used:
                     grid[e][di] = "S"
 
-        # Second pass: allocate OT on peak/shortfall days first, pulling resting workers
         day_shortfalls = []
         for di in range(n_days):
             have_e = sum(1 for e in range(count) if grid[e][di] == "E")
