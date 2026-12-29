@@ -169,7 +169,6 @@ def build_month(
     unfilled_att = np.maximum(0.0, needed_att - covered_att)
     unfilled_att = np.where(unfilled_att < 0.01, 0.0, unfilled_att)
 
-    # Whole-person daily allocation using largest-remainder rounding so monthly totals move every step
     covered_int = _largest_remainder_round(covered_att)
     att_early = np.zeros(days_in_month, dtype=int)
     att_late = np.zeros(days_in_month, dtype=int)
@@ -258,6 +257,164 @@ def build_month(
         "hourly_rate": hourly_rate,
     }
     return df, summary
+
+
+def build_proposed_roster(
+    df: pd.DataFrame,
+    attendants: int,
+    drivers: int,
+    ot_shifts_cap: int,
+    rest_model: str,
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Generate a person-by-day proposed roster following the active model and rules."""
+    dates = list(df["date"])
+    n_days = len(dates)
+    col_labels = [f"{d.day:02d} ({d.strftime('%a')})" for d in dates]
+    peak_flags = list(df["is_peak"])
+
+    def _schedule_pool(
+        count: int,
+        prefix: str,
+        target_e: List[int],
+        target_l: List[int],
+        target_n: List[int],
+        ot_budget: int,
+    ) -> Tuple[List[Dict[str, str]], List[Dict[str, object]], int]:
+        if count <= 0:
+            return [], [], ot_budget
+
+        # Build base working matrix: True = available, False = Rest
+        is_working = np.ones((count, n_days), dtype=bool)
+        if rest_model.startswith("Fixed"):
+            for e in range(count):
+                rest_start = e % 7
+                rest_days = {rest_start, (rest_start + 1) % 7}
+                for di, d in enumerate(dates):
+                    if d.weekday() in rest_days:
+                        is_working[e, di] = False
+        else:
+            # Flexible: put 2 rest days/week on normal (non-peak) days where possible
+            # Group by ISO week
+            week_buckets: Dict[Tuple[int, int], List[int]] = {}
+            for di, d in enumerate(dates):
+                iso = d.isocalendar()
+                week_buckets.setdefault((iso[0], iso[1]), []).append(di)
+
+            for _, day_idxs in week_buckets.items():
+                normal_idxs = [i for i in day_idxs if not peak_flags[i]]
+                peak_idxs = [i for i in day_idxs if peak_flags[i]]
+                # Prefer normal days first, staggered across staff
+                for e in range(count):
+                    pool = normal_idxs[e % max(1, len(normal_idxs)):] + normal_idxs[:e % max(1, len(normal_idxs))]
+                    pool += peak_idxs[e % max(1, len(peak_idxs)):] + peak_idxs[:e % max(1, len(peak_idxs))]
+                    rest_quota = 2 if len(day_idxs) >= 5 else 1
+                    for r_idx in pool[:rest_quota]:
+                        is_working[e, r_idx] = False
+
+        grid = [["R" for _ in range(n_days)] for _ in range(count)]
+        normal_shifts_done = np.zeros(count, dtype=int)
+        ot_shifts_done = np.zeros(count, dtype=int)
+        rem_ot = int(max(0, ot_budget))
+
+        # First pass: assign normal working staff to E / L / N up to target
+        for di in range(n_days):
+            avail_staff = [e for e in range(count) if is_working[e, di]]
+            # Fair rotation: fewest shifts worked so far first
+            avail_staff.sort(key=lambda e: (normal_shifts_done[e], (e + di) % max(1, count)))
+            need_e, need_l, need_n = target_e[di], target_l[di], target_n[di]
+            used = set()
+
+            for code, need_cnt in (("E", need_e), ("L", need_l), ("N", need_n)):
+                assigned = 0
+                for e in avail_staff:
+                    if e in used:
+                        continue
+                    if assigned >= need_cnt:
+                        break
+                    grid[e][di] = code
+                    normal_shifts_done[e] += 1
+                    used.add(e)
+                    assigned += 1
+
+            # Any remaining working staff beyond target show as "S" (Spare / Standby)
+            for e in avail_staff:
+                if e not in used:
+                    grid[e][di] = "S"
+
+        # Second pass: allocate OT on peak/shortfall days first, pulling resting workers
+        day_shortfalls = []
+        for di in range(n_days):
+            have_e = sum(1 for e in range(count) if grid[e][di] == "E")
+            have_l = sum(1 for e in range(count) if grid[e][di] == "L")
+            have_n = sum(1 for e in range(count) if grid[e][di] == "N")
+            gap = max(0, target_e[di] - have_e) + max(0, target_l[di] - have_l) + max(0, target_n[di] - have_n)
+            if gap > 0:
+                day_shortfalls.append((gap, 1 if peak_flags[di] else 0, di))
+
+        day_shortfalls.sort(key=lambda x: (-x[0], -x[1], x[2]))
+
+        for _, _, di in day_shortfalls:
+            if rem_ot <= 0:
+                break
+            for code, need_cnt in (("E", target_e[di]), ("L", target_l[di]), ("N", target_n[di])):
+                have_cnt = sum(1 for e in range(count) if grid[e][di].startswith(code))
+                short_here = need_cnt - have_cnt
+                while short_here > 0 and rem_ot > 0:
+                    resting = [e for e in range(count) if grid[e][di] == "R"]
+                    if not resting:
+                        break
+                    resting.sort(key=lambda e: (ot_shifts_done[e], normal_shifts_done[e]))
+                    chosen = resting[0]
+                    grid[chosen][di] = f"{code}*"
+                    ot_shifts_done[chosen] += 1
+                    rem_ot -= 1
+                    short_here -= 1
+
+        roster_rows = []
+        summary_rows = []
+        for e in range(count):
+            name = f"{prefix} {e + 1:02d}"
+            row: Dict[str, str] = {"Employee": name, "Role": prefix}
+            for di, lbl in enumerate(col_labels):
+                row[lbl] = grid[e][di]
+            roster_rows.append(row)
+
+            rest_cnt = sum(1 for c in grid[e] if c == "R")
+            spare_cnt = sum(1 for c in grid[e] if c == "S")
+            norm_cnt = int(normal_shifts_done[e])
+            ot_cnt = int(ot_shifts_done[e])
+            total_hrs = (norm_cnt + spare_cnt + ot_cnt) * SHIFT_HOURS
+            summary_rows.append(
+                {
+                    "Employee": name,
+                    "Role": prefix,
+                    "Normal Shifts": norm_cnt,
+                    "Spare / Standby": spare_cnt,
+                    "OT Shifts (*)": ot_cnt,
+                    "Rest Days": rest_cnt,
+                    "Total Hours": total_hrs,
+                }
+            )
+        return roster_rows, summary_rows, rem_ot
+
+    att_roster, att_sum, rem_after_att = _schedule_pool(
+        attendants,
+        "Attendant",
+        [int(x) for x in df["target_early"]],
+        [int(x) for x in df["target_late"]],
+        [int(x) for x in df["target_night"]],
+        ot_shifts_cap,
+    )
+    drv_roster, drv_sum, _ = _schedule_pool(
+        drivers,
+        "Driver",
+        [1] * n_days,
+        [1] * n_days,
+        [1] * n_days,
+        rem_after_att,
+    )
+
+    return pd.DataFrame(att_roster + drv_roster), pd.DataFrame(att_sum + drv_sum)
 
 
 def cost_today(year: int, month: int, salary: float) -> float:
@@ -417,8 +574,8 @@ def main() -> None:
         delta_color="inverse",
     )
 
-    tab_chart, tab_days, tab_cost, tab_table = st.tabs(
-        ["Daily gaps chart", "Day-by-day shifts", "Cost breakdown", "Short days table"]
+    tab_chart, tab_days, tab_roster, tab_cost, tab_table = st.tabs(
+        ["Daily gaps chart", "Day-by-day shifts", "Proposed roster", "Cost breakdown", "Short days table"]
     )
 
     with tab_chart:
@@ -527,6 +684,52 @@ def main() -> None:
             file_name=f"day_by_day_shifts_{year}_{month:02d}.csv",
             mime="text/csv",
         )
+
+    with tab_roster:
+        roster_df, roster_sum_df = build_proposed_roster(
+            df=df,
+            attendants=attendants,
+            drivers=drivers,
+            ot_shifts_cap=ot_shifts_cap,
+            rest_model=rest_model,
+        )
+        st.caption(
+            "**Legend:** `E` = Early (06–15) · `L` = Late (13–22) · `N` = Night (21–06) · "
+            "`R` = Rest Day · `S` = Spare/Standby · `*` = Overtime shift (e.g. `E*`). "
+            f"Active model: **{rest_model}**."
+        )
+
+        def _color_roster(val: object) -> str:
+            s = str(val)
+            if s.endswith("*"):
+                return "background-color: #FEE2E2; color: #991B1B; font-weight: 700;"
+            if s == "E":
+                return "background-color: #DBEAFE; color: #1E3A8A;"
+            if s == "L":
+                return "background-color: #FEF3C7; color: #92400E;"
+            if s == "N":
+                return "background-color: #E2E8F0; color: #0F172A;"
+            if s == "R":
+                return "background-color: #F1F5F9; color: #64748B;"
+            if s == "S":
+                return "background-color: #DCFCE7; color: #166534;"
+            return ""
+
+        day_cols = [c for c in roster_df.columns if c not in ("Employee", "Role")]
+        st.dataframe(
+            roster_df.style.map(_color_roster, subset=day_cols),
+            use_container_width=True,
+            hide_index=True,
+        )
+        st.download_button(
+            "Download proposed roster (CSV)",
+            data=roster_df.to_csv(index=False).encode("utf-8"),
+            file_name=f"proposed_roster_{year}_{month:02d}.csv",
+            mime="text/csv",
+        )
+
+        st.subheader("Employee hours summary")
+        st.dataframe(roster_sum_df, use_container_width=True, hide_index=True)
 
     with tab_cost:
         c_left, c_right = st.columns([2, 1])
